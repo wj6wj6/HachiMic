@@ -142,8 +142,9 @@ export class Render {
     if (this.job) await api('cancel', { id: this.job.id })
   }
 
-  async run(options, update = () => {}) {
+  async run(options, update = () => {}, begun) {
     this.job = await api('render', options)
+    begun?.(this.job)
     const states = { queued: '排队中', loading: '正在加载模型', generating: '正在合成', checking: '核对读音' }
     const start = Date.now()
     const deadline = start + (session.info?.render_timeout || 300) * 1000

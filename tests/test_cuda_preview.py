@@ -3,7 +3,7 @@ import os
 import threading
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 
@@ -57,7 +57,9 @@ class PreviewChecks(TestCase):
             for key in keys:
                 with patch.dict(os.environ, {key: "0"}):
                     self.assertFalse(self.app.status()["cuda_preview"])
-            for profile in ("cpu-06", "cuda-17", "mlx"):
+            self.app.profile = "cuda-17"
+            self.assertTrue(self.app.status()["cuda_preview"])
+            for profile in ("cpu-06", "mlx"):
                 self.app.profile = profile
                 self.assertFalse(self.app.status()["cuda_preview"])
 
@@ -68,7 +70,8 @@ class PreviewChecks(TestCase):
         self.assertIsNone(self.submit().preview_audio)
         self.body["stream_preview"] = True
         batch = dict(key="a" * 32, index=0, length=1, gap_ms=0, source="test")
-        for values in (dict(temporary=False), dict(speed=1.1), dict(voice="draft-test"),
+        self.assertIsNotNone(self.submit(temporary=False).preview_audio)
+        for values in (dict(speed=1.1), dict(voice="draft-test"),
                        dict(batch=batch), dict(stream_preview="true"), dict(stream_preview=1)):
             with self.subTest(values=values):
                 self.assertIsNone(self.submit(**values).preview_audio)
@@ -96,8 +99,23 @@ class PreviewChecks(TestCase):
             self.app.sound(job.id)
 
     @patch("studio.renders.shutil.disk_usage", return_value=SimpleNamespace(free=100_000_000))
-    def test_export_always_uses_complete_waveform(self, _):
+    def test_saved_take_streams_but_archives_complete_waveform(self, _):
         job = self.submit(temporary=False)
+        self.worker._render(job)
+        self.assertEqual(job.result["delivery"], "stream")
+        self.assertEqual(job.playback, self.partial)
+        self.app.archive.save.assert_called_once_with(job.result, audio.trim_end(self.original))
+        handler = Mock()
+        job.done.set()
+        server.Handler.stream(handler, job)
+        self.assertEqual(handler.wfile.write.call_count, 2)
+        plain = self.submit(temporary=False, stream_preview=False)
+        with self.assertRaises(StudioError):
+            server.Handler.stream(handler, plain)
+
+    @patch("studio.renders.shutil.disk_usage", return_value=SimpleNamespace(free=100_000_000))
+    def test_export_always_uses_complete_waveform(self, _):
+        job = self.submit(temporary=False, stream_preview=False)
         self.worker._render(job)
         self.assertEqual(job.result["delivery"], "segment")
         self.assertEqual(job.audio, self.original)
@@ -152,6 +170,43 @@ class PreviewChecks(TestCase):
             cpu = engine.create_speech("folder", "cpu")
             self.assertEqual((cpu.cuda_graph, cpu.main_graph, cpu.preview), ("off", "off", None))
 
+    def test_window_fits_short_references(self):
+        fit = cuda_preview.Window.fit
+        self.assertEqual([fit(n) for n in (10, 33, 50, 78, 250)], [45, 45, 62, 90, 90])
+
+    def test_short_preset_streams_and_voice_change_rebuilds_window(self):
+        model = self.worker.engine
+        model.main_graph = model.cuda_graph = "active"
+        register = model.model.model.talker.register_forward_hook
+        complete = b"\x00\x10" * (24 * cuda_preview.Window.samples)
+
+        def stream(*_):
+            callback = register.call_args.args[0]
+            for _ in range(16):
+                callback(None, (), SimpleNamespace(hidden_states=(object(),)))
+            yield complete
+
+        model.stream.side_effect = stream
+        model.torch = MagicMock()
+        preview = cuda_preview.Preview(model)
+        built = []
+
+        def window(torch, decoder, frames):
+            built.append(frames)
+            result = Mock(frames=frames)
+            result.decode.side_effect = lambda codes, n: complete[:n * cuda_preview.Window.samples * 2]
+            return result
+
+        with patch.object(cuda_preview, "Window", Mock(side_effect=window, samples=1920,
+                                                       fit=cuda_preview.Window.fit)):
+            for frames in (50, 50, 110):
+                model._prompt = [SimpleNamespace(ref_code=np.zeros((frames, 16)))]
+                output = []
+                self.assertEqual(preview.stream("test", None, 0, None, output.append), (complete, True))
+                self.assertGreater(len(output), 1)
+                self.assertEqual(sum(map(len, output)), len(complete))
+        self.assertEqual(built, [62, 90])
+
     def test_decoder_failure_keeps_the_full_tail_and_removes_hook(self):
         model = self.worker.engine
         model.main_graph = model.cuda_graph = "active"
@@ -168,7 +223,7 @@ class PreviewChecks(TestCase):
 
         model.stream.side_effect = stream
         preview = cuda_preview.Preview(model)
-        preview.window = Mock()
+        preview.window = Mock(frames=90)
         preview.window.decode.side_effect = [prefix, ValueError("decoder")]
         output = []
         with self.assertLogs(level="WARNING"):

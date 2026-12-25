@@ -5,7 +5,10 @@ import { Script } from './lines.js'
 import { history } from './history.js'
 import { drawVoice, editor, replaceText, setHeading, setupTools } from './composer.js'
 import { inspiration } from './inspiration.js'
-import { previewOption } from './preview.js'
+import { previewOption, streaming } from './preview.js'
+import { LiveAudio } from './live.js'
+import { receive } from './stream.js'
+import { readings } from './readings.js'
 
 export async function mount() {
   const { greeting, tempo, tts } = session.info
@@ -15,7 +18,7 @@ export async function mount() {
   const player = new Player($('#player'))
   const play = (...args) => player.load(...args)
   const preview = new Preview()
-  player.onplay = () => preview.stop()
+  player.onplay = () => { preview.stop(); live?.stop() }
   const gen = $('#generate')
   const key = navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'
   const review = new URLSearchParams(location.search).get('review')
@@ -24,6 +27,7 @@ export async function mount() {
   let multi = false
   let total = saved?.total ?? 1
   let active
+  let live
   let busy = false
   let stop = false
   let takes = saved?.takes || []
@@ -40,11 +44,9 @@ export async function mount() {
     preserve()
   }
   const tools = setupTools(preserve, value => { total = value; preserve() })
-  const syncPreview = previewOption($('#hint'), () => preview.stop(), speed)
-  const audition = $('#audition')
+  $('#readings').onclick = readings
+  const syncPreview = previewOption($('#hint'), () => { preview.stop(); live?.stop() }, speed)
   const previewRow = $('.preview-option')
-  previewRow?.append(audition)
-  audition.onclick = () => sample(audition, field.value.trim())
 
   function preserve() {
     if (!ready || (review && !lines.rows.length)) return
@@ -58,8 +60,6 @@ export async function mount() {
   function sync() {
     const length = field.value.length
     syncPreview?.()
-    audition.hidden = !session.info.cuda_preview || multi || !session.selected
-    audition.disabled = !field.value.trim() || length > 300
     $('#count').textContent = length + ' / 300'
     $('#count').hidden = multi
     $('#count').classList.toggle('over', length > 300)
@@ -80,10 +80,12 @@ export async function mount() {
 
   function stopPlayback() {
     preview.stop()
+    live?.stop()
     player.audio.pause()
   }
 
   function sample(button, text) {
+    live?.stop()
     player.audio.pause()
     preview.play(button, session.selected.id, text, { speed: +speed.value })
   }
@@ -109,6 +111,7 @@ export async function mount() {
 
   function setMode(next, parse = true) {
     preview.stop()
+    live?.stop()
     if (next && parse && (!lines.rows.length || field.value !== lines.text)) lines.fromText(field.value)
     else if (multi && !next) field.value = lines.text
     if (multi !== next) player.clear()
@@ -152,11 +155,41 @@ export async function mount() {
     busy = value
     if (previewRow) previewRow.inert = value
     tools.close()
-    for (const selector of ['#title', '#single', '#batch-head', '#lines', '.editor-tools', '#history', '#inspiration', '#result']) {
+    for (const selector of ['#title', '#single', '#batch-head', '.editor-tools', '#history', '#inspiration', '#result']) {
       $(selector).inert = value
     }
+    lines.lock(value)
     gen.classList.toggle('running', value)
     if (!value) sync()
+  }
+
+  // Render one take and play it as it is generated. The stream ends with the saved record,
+  // slightly before the next status poll, which keeps sentences close together.
+  async function renderLive(render, options, update, output, signal) {
+    let begun
+    const heard = new Promise(resolve => {
+      begun = job => receive(job.id, signal, pcm => output.push(pcm)).then(resolve, () => resolve())
+    })
+    const polling = render.run({ ...options, stream_preview: true }, update, begun)
+    const take = await Promise.race([
+      polling, heard.then(summary => summary?.state === 'done' ? summary.result : polling),
+    ])
+    await heard
+    return take
+  }
+
+  function startLive(text) {
+    const output = new LiveAudio(unlock(), {
+      rate: () => +player.rate.value,
+      ended: () => {
+        if (live !== output) return
+        live = null
+        player.unfollow()
+      },
+    })
+    live = output
+    player.follow(output, text)
+    return output
   }
 
   async function create(rows, singleRow = false) {
@@ -173,6 +206,9 @@ export async function mount() {
     stop = false
     let n = 0
     const count = rows.length * total
+    const output = streaming() && +speed.value === 1
+      ? startLive(rows.length > 1 ? `边合成边播放 · ${rows.length} 句` : rows[0].text) : null
+    const listener = new AbortController()
     const update = state => {
       gen.title = '停止合成（Esc）'
       gen.innerHTML = `${icon('player-stop', 14)}停止 <small>${escape(state)} ${count > 1 ? n + '/' + count : ''}</small>`
@@ -183,8 +219,15 @@ export async function mount() {
           if (stop) throw new Error('已停止合成')
           n++
           update('准备中')
-          active = new Render()
-          const take = await active.run({ voice: voiceId, text: row.text, speed: +speed.value }, update)
+          const render = active = new Render()
+          const options = { voice: voiceId, text: row.text, speed: +speed.value }
+          const report = state => { if (active === render) update(state) }
+          let take
+          if (output && i === 0) {
+            output.begin(row.text)
+            take = await renderLive(render, options, report, output, listener.signal)
+            output.finish(row === rows.at(-1) ? 0 : lines.gap)
+          } else take = await render.run(options, report)
           if (stop) throw new Error('已停止合成')
           if (i === 0) {
             row.takes = []
@@ -201,12 +244,18 @@ export async function mount() {
           preserve()
         }
       }
-      if (multi && !singleRow && lines.complete) await lines.listen()
-      else await play(rows[0].takes[rows[0].selected], true)
+      const autoplay = !output
+      // Leave the player alone if a finished line is being checked.
+      if (!player.audio.paused) output?.stop()
+      else if (multi && !singleRow && lines.complete) await lines.listen(autoplay)
+      else await play(rows[0].takes[rows[0].selected], autoplay)
+      output?.end()
       if (count > 1) notify(`已生成 ${count} 条配音`)
     } catch (error) {
+      output?.stop()
       notify(error.message)
     } finally {
+      listener.abort()
       active = null
       lock(false)
     }
@@ -215,6 +264,7 @@ export async function mount() {
   gen.onclick = () => {
     if (busy) {
       stop = true
+      live?.stop()
       active?.cancel()
       return
     }
@@ -293,7 +343,10 @@ export async function mount() {
       gen.click()
     } else if (event.key === 'Escape') {
       if (busy) gen.click()
-      else preview.stop()
+      else {
+        preview.stop()
+        live?.stop()
+      }
     } else if (event.code === 'Space' && event.target === document.body) {
       event.preventDefault()
       player.toggle()

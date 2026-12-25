@@ -1,7 +1,7 @@
 """CPU tests for the guarded adapter and retry lifecycle."""
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from studio import cuda_talker as fast
 
@@ -23,6 +23,21 @@ class TestMainReplay(TestCase):
         sdk.voice_cuda_graph = 'pending'
         torch.cuda.get_device_capability.return_value = (8, 9)
         self.assertIsNone(fast.build(torch, sdk))
+
+    def test_guard_accepts_tested_hardware_and_widths(self):
+        def sdk(width):
+            cfg = SimpleNamespace(_attn_implementation='sdpa', sliding_window=None, hidden_size=width,
+                                  num_attention_heads=16, num_key_value_heads=8, head_dim=128)
+            core = SimpleNamespace(training=False, config=cfg, layers=[None] * 28)
+            return SimpleNamespace(voice_cuda_graph='pending',
+                                   model=SimpleNamespace(talker=SimpleNamespace(model=core)))
+        torch = Mock()
+        with patch.object(fast, 'MainReplay') as make:
+            for capability in ((8, 6), (12, 0)):
+                torch.cuda.get_device_capability.return_value = capability
+                for width in (1024, 2048):
+                    self.assertIs(fast.build(torch, sdk(width)), make.return_value)
+                self.assertIsNone(fast.build(torch, sdk(4096)))
 
     def test_success_restores_the_sdk(self):
         adapter = self.adapter()

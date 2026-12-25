@@ -47,6 +47,7 @@ export const editor = `
               <p class="muted">多条候选可对比试听</p>
             </div>
           </div>
+          <button id="readings" class="quiet" title="读音表：纠正念错的字" aria-label="读音表">${icon('language', 18)}<span>读音</span></button>
         </div>
         <div class="submit">
           <span id="count"></span>
@@ -54,7 +55,6 @@ export const editor = `
         </div>
       </div>
     </div>
-    <button id="audition" class="quiet" hidden><span class="audition-icon">${icon('player-play', 15)}</span><span class="sample-label">试听文稿</span></button>
     <p class="hint" id="hint"></p>
     <div id="result"></div>
     <section id="player" aria-label="配音播放器" hidden></section>

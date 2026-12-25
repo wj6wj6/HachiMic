@@ -83,7 +83,7 @@ async function setup() {
     <div class="paper help">
       <section><h2>${escape(hardware.join(' · '))}</h2>
         ${windows ? `<p>Windows 预览 · ${engine} · Qwen3-TTS ${model} · ${active.cuda_preview ? '可选流式试听' : '分段合成'}</p>` : ''}
-        ${active.profile === 'cuda-06' && active.loaded ? `<p>CUDA Graph · 声码预测 ${graphState(active.cuda_graph)} · 主模型 ${graphState(active.main_graph)}</p>` : ''}
+        ${active.profile?.startsWith('cuda') && active.loaded ? `<p>CUDA Graph · 声码预测 ${graphState(active.cuda_graph)} · 主模型 ${graphState(active.main_graph)}</p>` : ''}
         <p>本地推理 · ${active.loaded ? '合成模型已载入' : '按需加载模型'} · ${active.tempo ? '支持变速' : '未安装 FFmpeg'}</p></section>
       <section>
         <h2>声音组件</h2>

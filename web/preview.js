@@ -21,8 +21,9 @@ export function previewOption(anchor, stop, rate = null) {
     input.checked = streaming()
     input.disabled = Boolean(rate && +rate.value !== 1)
     detail.textContent = input.disabled ? '变速时完整合成，调回原速可用'
-      : input.checked ? '边合成边听，仅本标签页生效。正式导出仍完整合成'
-        : '原速试听和对话可提前出声，不影响正式导出'
+      : rate ? input.checked ? '生成配音时边合成边播放，完成后照常保存' : '打开后，生成配音时可提前听到声音'
+        : input.checked ? '边合成边听，仅本标签页生效。正式导出仍完整合成'
+          : '原速试听和对话可提前出声，不影响正式导出'
   }
   input.onchange = () => {
     stop()

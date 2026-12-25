@@ -12,10 +12,18 @@ from .settings import StudioError
 
 
 class Window:
-    frames = 90
+    longest = 90
+    # At least 25 frames of context, as in the SDK decoder, plus a 16-frame step and slack.
+    shortest = 45
     samples = 1920
 
-    def __init__(self, torch, decoder):
+    @classmethod
+    def fit(cls, reference):
+        """Let a short reference start after 12 new frames instead of never filling 90."""
+        return max(cls.shortest, min(cls.longest, reference + 12))
+
+    def __init__(self, torch, decoder, frames):
+        self.frames = frames
         if decoder.total_upsample != self.samples:
             raise ValueError("Unsupported codec stride")
         self.codes = torch.zeros(1, 16, self.frames, dtype=torch.long, device="cuda")
@@ -28,6 +36,8 @@ class Window:
         self.graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.graph, stream=stream):
             self.wave = decoder(self.codes).float().reshape(-1)
+        # Return warmup memory. A 1.7B model leaves little room on an 8 GiB card.
+        torch.cuda.empty_cache()
 
     def decode(self, codes, n):
         self.codes[0].copy_(codes[-self.frames:].T)
@@ -79,13 +89,16 @@ class Preview:
                 if n < next_frame:
                     return
                 ref = engine._prompt[0].ref_code
-                if ref is None or n + ref.shape[0] < Window.frames:
-                    if n >= 32:
-                        stopped = True
+                if ref is None:
+                    stopped = True
                     return
-                if self.window is None:
-                    self.window = Window(torch, model.speech_tokenizer.model.decoder)
-                batch = torch.cat([ref[-Window.frames:], *codes[-Window.frames:]], dim=0)
+                frames = Window.fit(ref.shape[0])
+                if n + ref.shape[0] < frames:
+                    return
+                if self.window is None or self.window.frames != frames:
+                    self.window = None  # Free the previous voice's graph first.
+                    self.window = Window(torch, model.speech_tokenizer.model.decoder, frames)
+                batch = torch.cat([ref[-frames:], *codes[-frames:]], dim=0)
                 chunk = self.window.decode(batch, n - sent)
             except (ValueError, RuntimeError, TypeError, AttributeError, IndexError, OSError, MemoryError):
                 self.disabled = True

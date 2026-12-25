@@ -87,8 +87,8 @@ export function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000)
 }
 
-export function requestSound(id) {
-  return api('audio/' + id, undefined, true)
+export function requestSound(id, rate = 1) {
+  return api('audio/' + id + (rate === 1 ? '' : '?rate=' + rate), undefined, true)
 }
 
 export function voiceName(id, name) {

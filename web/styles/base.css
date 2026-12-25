@@ -206,9 +206,6 @@ small, .muted { font-size: 13px; color: var(--mute); }
 .preview-option input:focus-visible + span { outline: 3px solid #9e94ff; outline-offset: 3px; }
 .preview-option label:has(:disabled) { opacity: .6; cursor: default; }
 .preview-option small { font-size: 13px; text-align: center; }
-#audition { color: var(--deep); font-weight: 600; min-width: 110px; }
-#audition .sample-label { display: inline; }
-#audition .audition-icon { width: auto; height: auto; background: none; border: 0; }
 #desk.has-preview #hint { display: none; }
 @media (max-width: 680px) {
   .preview-option { margin-top: 6px; }

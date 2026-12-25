@@ -1,11 +1,14 @@
 """Regression cases from a real edit: corrected delivery, unchanged captions and other clips."""
 import io
 import json
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from zipfile import ZipFile
+
+import numpy as np
 
 from studio import audio, cli, models
 from studio.archive import Archive
@@ -112,3 +115,30 @@ class WorkflowChecks(TestCase):
     def test_inverse_normalization_of_year_and_percent(self):
         self.assertEqual(audio.normalized("二零二七年，百分之三百"), audio.normalized("2027年，300%"))
         self.assertNotEqual(audio.normalized("二零二七"), audio.normalized("2026"))
+
+class DownloadRateChecks(TestCase):
+    def test_original_rate_returns_the_same_file(self):
+        raw = audio.wav(b"\x00\x10" * RATE)
+        with patch.object(audio, "tempo") as tempo:
+            self.assertIs(audio.at_rate(raw, "1"), raw)
+            tempo.assert_not_called()
+
+    def test_only_player_rates_are_accepted(self):
+        raw = audio.wav(b"\x00\x10" * RATE)
+        for rate in (0, -1, 3, 1.1, "nan", "inf"):
+            with self.subTest(rate=rate), self.assertRaises(StudioError):
+                audio.at_rate(raw, rate)
+        for rate in ("fast", ""):
+            with self.subTest(rate=rate), self.assertRaises(ValueError):
+                audio.at_rate(raw, rate)
+
+    @skipUnless(shutil.which("ffmpeg"), "FFmpeg is optional")
+    def test_duration_changes_and_pitch_stays(self):
+        tone = np.sin(2 * np.pi * 440 * np.arange(RATE * 4) / RATE) * 0.5
+        raw = audio.wav(audio.encode(tone))
+        for rate in (0.5, 0.75, 1.25, 1.5, 2):
+            with self.subTest(rate=rate):
+                data = audio.samples(audio.decode_wav(audio.at_rate(raw, rate), limit=20))
+                self.assertAlmostEqual(len(data) / RATE, 4 / rate, delta=0.1)
+                peak = np.argmax(np.abs(np.fft.rfft(data))) * RATE / len(data)
+                self.assertAlmostEqual(peak, 440, delta=5)

@@ -10,8 +10,9 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+from .audio import at_rate
 from .service import Studio
 from .settings import ADDRESS, HOME, PORT, URL, WEB, WINDOWS, StudioError, instance_proof, private_dir
 
@@ -118,7 +119,8 @@ class Handler(BaseHTTPRequestHandler):
             self.server.slots.release()
 
     def fetch(self):
-        path = urlsplit(self.path).path
+        address = urlsplit(self.path)
+        path = address.path
         studio = self.server.studio
         if path == "/api/instance":
             nonce = self.headers.get("X-Voice-Challenge", "")
@@ -133,7 +135,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             return self.send_data(studio.status())
         if path.startswith("/api/audio/"):
-            return self.send_data(studio.sound(path[11:]), "audio/wav")
+            rate = parse_qs(address.query).get("rate", ["1"])[0]
+            return self.send_data(studio.sound(path[11:], rate), "audio/wav")
         if path.startswith("/api/stream/"):
             return self.stream(studio.renders.find(path[12:]))
         if path in PAGES:
@@ -158,6 +161,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 kind = data["format"]
                 result = self.server.studio.archive.bundle(data["lines"], int(data["gap_ms"]), kind)
+                if kind == "wav":
+                    result = at_rate(result, data.get("rate", 1))
                 self.send_data(result, {"wav": "audio/wav", "zip": "application/zip",
                                         "srt": "text/plain; charset=utf-8"}[kind])
             finally:
@@ -166,8 +171,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_data(self.server.studio.act(route, data))
 
     def stream(self, job):
-        if job.speed != 1 or not job.transient:
-            raise StudioError("仅支持临时任务的原速实时播放。")
+        if job.speed != 1 or not (job.transient or job.preview_audio is not None):
+            raise StudioError("仅支持试听任务的原速实时播放。")
         self._headers("application/x-ndjson")
         position = 0
         while True:

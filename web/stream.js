@@ -1,6 +1,32 @@
 import { api, notify } from './ui.js'
 import { unlock } from './audio.js'
 
+// Reads generated PCM as it arrives. Resolves with the final job summary.
+export async function receive(id, signal, push) {
+  const reply = await fetch('/api/stream/' + id, { headers: { 'X-Voice-Studio': '1' }, signal })
+  if (!reply.ok) throw new Error('语音播放暂时不可用。')
+  const reader = reply.body.pipeThrough(new TextDecoderStream()).getReader()
+  let pending = ''
+  let result
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) return result
+    pending += value
+    const messages = pending.split('\n')
+    pending = messages.pop()
+    for (const line of messages) {
+      const message = JSON.parse(line)
+      if (message.pcm) push(samples(message.pcm))
+      else result = message
+    }
+  }
+}
+
+function samples(base64) {
+  const data = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+  return Float32Array.from(new Int16Array(data.buffer), value => value / 32768)
+}
+
 // A turn owns its scheduled sources. Stop them before asking the server to cancel.
 export class SpeechStream {
   constructor(change) {
@@ -17,25 +43,7 @@ export class SpeechStream {
     try {
       this.job = await api('render', { voice, text, temporary: true, seed, stream_preview: preview })
       if (this.done) return this.cancelJob()
-      const reply = await fetch('/api/stream/' + this.job.id, {
-        headers: { 'X-Voice-Studio': '1' }, signal: this.controller.signal,
-      })
-      if (!reply.ok) throw new Error('语音播放暂时不可用。')
-      const reader = reply.body.pipeThrough(new TextDecoderStream()).getReader()
-      let pending = ''
-      let result
-      while (!this.done) {
-        const { value, done } = await reader.read()
-        if (done) break
-        pending += value
-        const messages = pending.split('\n')
-        pending = messages.pop()
-        for (const line of messages) {
-          const message = JSON.parse(line)
-          if (message.pcm) this.schedule(message.pcm)
-          else result = message
-        }
-      }
+      const result = await receive(this.job.id, this.controller.signal, pcm => this.schedule(pcm))
       if (this.done) return
       if (result?.state !== 'done') throw new Error(result?.error || '语音中断，请点击重播。')
       if (preview && result.result?.delivery !== 'stream') notify('本次按段播放，流式试听需要兼容的显卡和足够的参考音。')
@@ -48,13 +56,11 @@ export class SpeechStream {
     }
   }
 
-  schedule(base64) {
+  schedule(pcm) {
     if (this.done) return
     if (this.context.state !== 'running') throw new Error('浏览器暂停了声音，点击重播即可。')
-    const data = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
-    const samples = new Int16Array(data.buffer)
-    const buffer = this.context.createBuffer(1, samples.length, 24000)
-    buffer.copyToChannel(Float32Array.from(samples, value => value / 32768), 0)
+    const buffer = this.context.createBuffer(1, pcm.length, 24000)
+    buffer.copyToChannel(pcm, 0)
     const source = this.context.createBufferSource()
     source.buffer = buffer
     source.connect(this.context.destination)

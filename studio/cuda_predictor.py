@@ -1,4 +1,4 @@
-"""Replay the fixed 15-code residual prediction in Qwen3-TTS 0.6B.
+"""Replay the fixed 15-code residual prediction in Qwen3-TTS 0.6B and 1.7B.
 
 One worker owns the model. Only the inner predictor has a fixed shape. The
 outer talker, its cancellation hook, text conditioning and codec stay in the SDK.
@@ -9,6 +9,9 @@ from types import SimpleNamespace
 
 _OPTIONS = dict(max_new_tokens=15, do_sample=True, top_p=1.0, top_k=50,
                 temperature=0.9, output_hidden_states=True, return_dict_in_generate=True)
+
+# Talker width by model size. The predictor projects 2048 to its own 1024 in 1.7B.
+_WIDTHS = {"0b6": 1024, "1b7": 2048}
 
 
 def _frame(torch, predictor, x):
@@ -59,7 +62,8 @@ class _Replay:
 def enable(torch, model):
     """Install a guarded per-instance adapter. Never patch global SDK classes."""
     model.voice_cuda_graph = "unsupported"
-    if (getattr(model.model, "tts_model_size", None) != "0b6"
+    width = _WIDTHS.get(getattr(model.model, "tts_model_size", None))
+    if (width is None
             or getattr(model.model, "tts_model_type", None) != "base"
             or torch.__version__ != "2.10.0+cu128"):
         return
@@ -88,7 +92,7 @@ def enable(torch, model):
         nonlocal graph
         options = kwargs.copy()
         x = options.pop("inputs_embeds", None)
-        if (args or options != _OPTIONS or x is None or x.shape != (1, 2, 1024)
+        if (args or options != _OPTIONS or x is None or x.shape != (1, 2, width)
                 or x.dtype != torch.bfloat16 or not x.is_cuda or predictor.training):
             model.voice_cuda_graph = "unsupported"
             return original(*args, **kwargs)

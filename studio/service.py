@@ -33,7 +33,7 @@ class Studio:
 
     def status(self):
         stream_preview = False
-        if WINDOWS and self.profile == "cuda-06" and self.renders.folder:
+        if WINDOWS and self.profile in {"cuda-06", "cuda-17"} and self.renders.folder:
             from .torch_engine import preview_allowed
             engine = self.renders.engine
             if engine is None:
@@ -52,7 +52,10 @@ class Studio:
                     tempo=bool(shutil.which("ffmpeg")), greeting=GREETING, phrase=PHRASE,
                     voices=self.library.listing(), preset_source=self.preset_source)
 
-    def sound(self, key):
+    def sound(self, key, rate=1):
+        return audio.at_rate(self._sound(key), rate)
+
+    def _sound(self, key):
         try:
             return self.archive.read(key)
         except StudioError:
@@ -74,6 +77,8 @@ class Studio:
             if self.preset_source != "bundled" or data.get("voice") != "kimi":
                 raise StudioError("当前服务没有使用随附预设，已停止试音。")
             return self.renders.submit(dict(text=GREETING, voice="kimi", seed=13, temporary=True)).summary()
+        if route == "readings":
+            return self.renders.readings.save(data) if data else self.renders.readings.listing()
         if route == "render":
             return self.renders.submit(data).summary()
         if route == "job":

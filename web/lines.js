@@ -106,9 +106,20 @@ export class Script {
     return await api('export', payload, true)
   }
 
-  async listen() {
+  async listen(autoplay = true) {
+    // Keep this selection, so a later download matches what is playing.
+    const lines = this.selections()
+    const gap = this.gap
     const data = await this.export('wav')
-    await this.play({ text: `整段试听 · ${this.rows.length} 句` }, true, data)
+    const stretch = rate => api('export', { format: 'wav', gap_ms: gap, lines, rate }, true)
+    await this.play({ text: `整段试听 · ${this.rows.length} 句` }, autoplay, data, stretch)
+  }
+
+  // Editing waits for a running batch. Scrolling and finished takes stay available.
+  lock(value) {
+    this.locked = value
+    $$('.line-main, .caption, .subtitle, .line-tools, .line-export', this.root)
+      .forEach(el => { el.inert = value })
   }
 
   forget(id) {
@@ -187,6 +198,7 @@ export class Script {
     $('#listen-all').onclick = () => this.listen()
     $('#srt').onclick = async () => download(await this.export('srt'), 'HachiMic.srt')
     $('#zip').onclick = async () => download(await this.export('zip'), 'HachiMic.zip')
+    this.lock(Boolean(this.locked))
     this.sync()
   }
 

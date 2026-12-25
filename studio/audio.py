@@ -12,6 +12,9 @@ from scipy.signal import resample_poly
 
 from .settings import RATE, StudioError
 
+# Mirrors the choices in web/player.js.
+DOWNLOAD_RATES = {0.5, 0.75, 1, 1.25, 1.5, 2}
+
 
 def wav(pcm):
     result = io.BytesIO()
@@ -134,6 +137,16 @@ def tempo(pcm, speed):
     command = [binary, "-v", "error", *fmt, "-i", "pipe:0",
                "-af", f"atempo={speed}", *fmt, "pipe:1"]
     return subprocess.run(command, input=pcm, capture_output=True, check=True, timeout=30).stdout
+
+
+def at_rate(raw, rate):
+    """Copy of a finished WAV at a playback rate, pitch kept. Exports last up to 15 minutes."""
+    rate = float(rate)
+    if rate not in DOWNLOAD_RATES:
+        raise StudioError("请选择播放器提供的播放速度。")
+    if rate == 1:
+        return raw
+    return wav(tempo(decode_wav(raw, limit=901), rate))
 
 
 def quality(pcm, text, heard=None):

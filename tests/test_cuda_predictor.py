@@ -25,7 +25,7 @@ class PredictorTests(TestCase):
         self.options = dict(fast._OPTIONS, inputs_embeds=self.x)
 
     def test_preserves_original_for_other_models_and_options(self):
-        self.sdk.model.tts_model_size = "1b7"
+        self.sdk.model.tts_model_size = "other"
         fast.enable(self.torch, self.sdk)
         self.assertIs(self.predictor.generate, self.original)
         self.sdk.model.tts_model_size = "0b6"
@@ -36,6 +36,18 @@ class PredictorTests(TestCase):
             self.predictor.generate(**dict(self.options, inputs_embeds=None))
             make.assert_not_called()
         self.assertEqual(self.original.call_count, 3)
+
+    def test_large_model_accepts_only_its_own_width(self):
+        self.sdk.model.tts_model_size = "1b7"
+        fast.enable(self.torch, self.sdk)
+        with patch.object(fast, "_Replay") as make:
+            make.return_value.side_effect = ["reference"]
+            self.predictor.generate(**self.options)
+            make.assert_not_called()
+            self.x.shape = (1, 2, 2048)
+            self.predictor.generate(**self.options)
+            make.assert_called_once()
+        self.assertEqual(self.sdk.voice_cuda_graph, "active")
 
     def test_different_runtime_or_multiple_devices_keep_native(self):
         self.torch.__version__ = "different"

@@ -11,6 +11,7 @@ from . import audio
 from .archive import check_id
 from .engine import create_speech
 from .library import validate_text
+from .reading import Readings, simplify
 from .settings import HOME, RATE, StudioError
 
 
@@ -33,6 +34,7 @@ class Job:
     completed: float = 0
     audio: bytearray = field(default_factory=bytearray)
     preview_audio: bytearray | None = None
+    spoken: str = ""
 
     @property
     def playback(self):
@@ -58,6 +60,7 @@ class Renders:
         self.library = library
         self.archive = archive
         self.recognition = recognition
+        self.readings = Readings()
         self.engine = None
         self.jobs = {}
         self.lock = threading.Lock()
@@ -86,11 +89,11 @@ class Renders:
         transcript = body.get("transcript", "")
         transient = key.startswith("draft-") or body.get("temporary") is True
         text = validate_text(body["text"], 300)
-        job = Job(key, text, speed, seed, transcript, transient)
+        job = Job(key, text, speed, seed, transcript, transient, spoken=self.readings.spoken(text))
         if (self.device == "cuda" and body.get("stream_preview") is True
-                and body.get("temporary") is True and speed == 1 and not key.startswith("draft-")
+                and speed == 1 and not key.startswith("draft-")
                 and "batch" not in body):
-            # Preview chunks never become the downloadable WAV or an archive candidate.
+            # Preview chunks stay in their own buffer. A saved take always uses the complete waveform.
             job.preview_audio = bytearray()
         if "batch" in body:
             batch = body["batch"]
@@ -239,7 +242,7 @@ class Renders:
         job.state = "generating"
         started = time.monotonic()
         timing = {}
-        for index, section in enumerate(audio.segments(job.text)):
+        for index, section in enumerate(audio.segments(job.spoken)):
             job.check()
             if index:
                 pause = bytes(RATE * 2 * 180 // 1000)
@@ -258,7 +261,7 @@ class Renders:
                 heard = self.recognition.hear(job.audio)
             except Exception as error:
                 logging.warning("Optional transcription failed (%s)", type(error).__name__)
-        warnings = audio.quality(job.audio, job.text, heard)
+        warnings = audio.quality(job.audio, simplify(job.spoken), heard)
         duration = round(len(job.audio) / (2 * RATE), 3)
         record = dict(id=job.id, text=job.text, voice=job.voice, name=voice.name,
                       seed=job.seed, speed=job.speed, duration=duration, heard=heard,

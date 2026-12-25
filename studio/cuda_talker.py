@@ -1,10 +1,14 @@
-"""Guarded single-worker decode for the pinned 0.6B BF16 Windows adapter.
+"""Guarded single-worker decode for the pinned 0.6B and 1.7B BF16 Windows adapter.
 
 No padding inside attention. For a particular prefix length the same attention
 graph can run on all 28 layers. The 29 projection graphs share fixed buffers.
 Prefill, conditioning, sampling, stopping and the cancellation hook stay in Qwen.
 """
 import logging
+
+# SM 8.6 (RTX 30) and SM 12.0 (RTX 50). The first step after loading is still checked bit for bit.
+CAPABILITIES = {(8, 6), (12, 0)}
+WIDTHS = {1024, 2048}
 
 
 class ReplayError(RuntimeError):
@@ -27,6 +31,7 @@ class MainReplay:
         from qwen_tts.core.models.modeling_qwen3_tts import apply_multimodal_rotary_pos_emb
         self.rotate = apply_multimodal_rotary_pos_emb
         self.core = core
+        self.width = core.config.hidden_size
         self.torch = torch
         self.original = core.forward
         self.blocks = []
@@ -76,7 +81,7 @@ class MainReplay:
 
     def _capture(self, x):
         t = self.torch
-        self.x = x.new_zeros((1, 1, 1024))
+        self.x = x.new_zeros((1, 1, self.width))
         self.out = t.zeros_like(self.x)
         self.pos = t.zeros(1, device=x.device, dtype=t.long)
         self.ids = t.zeros((3, 1, 1), device=x.device, dtype=t.long)
@@ -127,7 +132,7 @@ class MainReplay:
     def _prefill(self, x, mask, result):
         self.n = 0
         n = x.shape[1]
-        if (x.shape != (1, n, 1024) or not x.is_cuda or x.dtype != self.torch.bfloat16
+        if (x.shape != (1, n, self.width) or not x.is_cuda or x.dtype != self.torch.bfloat16
                 or n >= self.capacity or mask is None or mask.shape != (1, n)
                 or not bool(mask.eq(1).all()) or result.past_key_values.get_seq_length() != n):
             self.state = "unsupported"
@@ -158,7 +163,7 @@ class MainReplay:
         try:
             mask = kw["attention_mask"]
             if (mask.shape != (1, self.n + 1)
-                    or x.shape != (1, 1, 1024) or kw["cache_position"].numel() != 1):
+                    or x.shape != (1, 1, self.width) or kw["cache_position"].numel() != 1):
                 raise ReplayError("Unsupported context")
             z = self._step(x, kw["position_ids"], kw["cache_position"])
             if not self.validated:
@@ -213,12 +218,13 @@ class MainReplay:
 
 def build(torch, model):
     if (getattr(model, "voice_cuda_graph", None) != "pending"
-            or torch.cuda.get_device_capability() != (8, 6)):
+            or torch.cuda.get_device_capability() not in CAPABILITIES):
         return None
     core = model.model.talker.model
     cfg = core.config
     if (core.training or cfg._attn_implementation != "sdpa" or cfg.sliding_window is not None
-            or (len(core.layers), cfg.hidden_size, cfg.num_attention_heads,
-                cfg.num_key_value_heads, cfg.head_dim) != (28, 1024, 16, 8, 128)):
+            or cfg.hidden_size not in WIDTHS
+            or (len(core.layers), cfg.num_attention_heads,
+                cfg.num_key_value_heads, cfg.head_dim) != (28, 16, 8, 128)):
         return None
     return MainReplay(torch, core)
