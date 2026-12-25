@@ -229,9 +229,13 @@ def execute(args):
         if not runtime.is_file():
             raise StudioError(f"请先执行 {COMMAND} plan 和 {COMMAND} install。")
         if not Path(sys.prefix).samefile(runtime.parents[1]):
+            options = {}
+            if WINDOWS:
+                from .windows_name import launch
+                runtime, options = launch(runtime, HOME)
             worker = [str(runtime), "-I", "-Bu", "-X", "utf8", str(ROOT / "launcher.py"), "serve"]
             if WINDOWS:
-                sys.exit(subprocess.call(worker))
+                sys.exit(subprocess.call(worker, **options))
             os.execv(runtime, worker)
         from .server import run
         return run()

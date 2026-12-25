@@ -2,13 +2,92 @@
 from contextlib import ExitStack
 from pathlib import Path
 import secrets
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import client, server
+from studio import client, marker, server
 from studio.settings import StudioError
+
+
+class MarkerChecks(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        self.control = self.home / "control"
+
+    def owner(self):
+        """A separate process that owns the directory until it is killed."""
+        code = ("import sys, time; from pathlib import Path; from studio.marker import Marker; "
+                "held = Marker(Path(sys.argv[1]), 'a' * 64); print('ready', flush=True); time.sleep(60)")
+        process = subprocess.Popen([sys.executable, "-B", "-c", code, str(self.home)],
+                                   cwd=Path(__file__).parents[1], stdout=subprocess.PIPE)
+
+        def finish():
+            process.kill()
+            process.wait(10)
+            process.stdout.close()
+
+        self.addCleanup(finish)
+        self.assertEqual(process.stdout.readline().strip(), b"ready")
+        return process
+
+    def test_killed_owner_is_recovered_but_a_live_one_is_not(self):
+        process = self.owner()
+        self.assertFalse(marker.clear_orphan(self.home))
+        with self.assertRaises(FileExistsError):
+            marker.Marker(self.home, "b" * 64)
+        self.assertEqual(self.control.read_text(encoding="ascii"), "a" * 64)
+        process.kill()
+        process.wait(10)
+        self.assertTrue(self.control.exists())
+        self.assertTrue(marker.clear_orphan(self.home))
+        self.assertFalse(self.control.exists())
+
+    def test_new_owner_replaces_a_killed_one_and_cleans_up(self):
+        process = self.owner()
+        process.kill()
+        process.wait(10)
+        held = marker.Marker(self.home, "b" * 64)
+        self.assertEqual(self.control.read_text(encoding="ascii"), "b" * 64)
+        self.assertFalse(marker.clear_orphan(self.home))
+        held.close()
+        self.assertFalse(self.control.exists())
+
+    def test_marker_of_an_earlier_version_is_kept(self):
+        self.control.write_text("c" * 64, encoding="ascii")
+        self.assertFalse(marker.clear_orphan(self.home))
+        for _ in range(2):  # The second time an unrelated lock file already exists.
+            with self.assertRaises(FileExistsError):
+                marker.Marker(self.home, "b" * 64)
+            self.assertFalse(marker.clear_orphan(self.home))
+        self.assertEqual(self.control.read_text(encoding="ascii"), "c" * 64)
+
+    def test_disk_without_locks_still_works_without_recovery(self):
+        with patch.object(marker, "_try_lock", side_effect=OSError(95, "unsupported")):
+            with self.assertLogs(level="WARNING"):
+                held = marker.Marker(self.home, "b" * 64)
+            self.assertFalse(marker.clear_orphan(self.home))
+            with self.assertLogs(level="WARNING"), self.assertRaises(FileExistsError):
+                marker.Marker(self.home, "d" * 64)
+        self.assertFalse(marker.clear_orphan(self.home))
+        held.close()
+        self.assertFalse(self.control.exists())
+
+    def test_stop_after_a_kill_reports_stopped(self):
+        process = self.owner()
+        with patch.object(client, "HOME", self.home), \
+                patch.object(client.HTTPConnection, "connect", side_effect=ConnectionRefusedError):
+            with self.assertRaises(client.NotRunning):
+                client.stop()
+            process.kill()
+            process.wait(10)
+            self.assertEqual(client.stop(), {"stopped": True})
+        self.assertFalse(self.control.exists())
 
 
 class InstanceChecks(TestCase):

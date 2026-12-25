@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 
+from .marker import clear_orphan
 from .settings import (COMMAND, HOME, PORT, ROOT, WINDOWS, StudioError,
                        instance_proof, private_dir, runtime_path, validate_home)
 
@@ -87,7 +88,7 @@ def start():
     try:
         return request("status")
     except NotRunning:
-        if (HOME / "control").exists():
+        if (HOME / "control").exists() and not clear_orphan(HOME):
             raise StudioError("目录已有运行标记。若正在启动，请稍后重试。先核对原端口，"
                               "异常退出时按 docs/deployment.md 恢复，不要直接删除标记。")
     runtime = runtime_path()
@@ -99,7 +100,9 @@ def start():
         log.replace(HOME / "previous.log")
     options = {"start_new_session": True}
     if WINDOWS:
-        options = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+        from .windows_name import launch
+        runtime, options = launch(runtime, HOME)
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     with log.open("a", encoding="utf-8") as output:
         process = subprocess.Popen([str(runtime), "-I", "-Bu", "-X", "utf8",
                                     str(ROOT / "launcher.py"), "serve"],
@@ -130,7 +133,12 @@ def stop():
         except NotRunning:
             return {"stopped": True}
         raise StudioError(CONFLICT)
-    request("shutdown", {})
+    try:
+        request("shutdown", {})
+    except NotRunning:
+        if clear_orphan(HOME):
+            return {"stopped": True}
+        raise
     for _ in range(100):
         if not control.exists():
             return {"stopped": True}

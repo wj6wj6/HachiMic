@@ -16,15 +16,17 @@ HachiMic（哈基麦）使用新品牌展示和命名下载文件。保留 `voic
 
 ## 边界
 
-面向可信个人电脑上的单一用户和一个推理进程。单机音色数量少，任务串行。不提供外网服务、用户系统或远端存储。默认端口只绑定 IPv4 回环，网页使用同源定制请求头。CLI 控制令牌存于用户专用目录，关停和 Agent 调用需额外验证。CLI 在每条回环连接上先用随机挑战核验工作室持有的数据目录凭据，将证明绑定到规范化目录和连接两端端口。核验前不发送文稿、录音或控制头，不跟随重定向或自动换连接。服务独占运行标记，模型检查完成后才监听。该设计不防同账户恶意软件，不能作为多用户主机上的权限隔离。
+面向可信个人电脑上的单一用户和一个推理进程。单机音色数量少，任务串行。不提供外网服务、用户系统或远端存储。默认端口只绑定 IPv4 回环，网页使用同源定制请求头。CLI 控制令牌存于用户专用目录，关停和 Agent 调用需额外验证。CLI 在每条回环连接上先用随机挑战核验工作室持有的数据目录凭据，将证明绑定到规范化目录和连接两端端口。核验前不发送文稿、录音或控制头，不跟随重定向或自动换连接。服务独占运行标记，存活期间持有系统文件锁，进程消失后才可自动清理它写入的标记。模型检查完成后才监听。该设计不防同账户恶意软件，不能作为多用户主机上的权限隔离。
 
 | 模块 | 职责 |
 | --- | --- |
 | voice、voice.cmd、launcher.py | 从源码启动引导器，Windows 无 Python 时先在本机只读预检 |
 | windows/、studio/windows_runtime.py、studio/diagnostics.py | Windows 锁定依赖、设备探测与隔离检查 |
+| studio/windows_name.py | 在数据目录内复制解释器并改名，让任务管理器显示 HachiMic，失败时沿用原解释器 |
 | studio/models.py、settings.py | 组件清单、固定版本、外部缓存、续传、原子写入 |
 | studio/cli.py、client.py | Agent 和人的命令行，JSON 输出，前后台启动 |
 | studio/server.py、service.py | HTTP 约束、静态资源、应用操作 |
+| studio/marker.py | 运行标记、存活锁与异常退出后的恢复 |
 | studio/engine.py、torch_engine.py、renders.py、audio.py | MLX、PyTorch、识别、串行队列、取消、信号处理 |
 | studio/cuda_predictor.py、cuda_talker.py、cuda_preview.py | 锁定版本的单卡预测、主模型回放与可选试听解码 |
 | studio/reading.py、simplified.txt | 读音表与繁简转换，只改变送入模型的文字 |

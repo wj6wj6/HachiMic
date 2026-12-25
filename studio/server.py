@@ -13,10 +13,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from .audio import at_rate
+from .marker import Marker
 from .service import Studio
 from .settings import ADDRESS, HOME, PORT, URL, WEB, WINDOWS, StudioError, instance_proof, private_dir
 
-TOKEN = HOME / "control"
 MAX_BODY = 8 * 1024 * 1024
 PAGES = {"/", "/voices", "/talk", "/guide", "/setup"}
 TYPES = {".js": "text/javascript", ".html": "text/html; charset=utf-8", ".css": "text/css",
@@ -192,12 +192,10 @@ def run():
     private_dir(HOME)
     with LocalServer(defer_listen=True) as server:
         try:
-            marker = TOKEN.open("x", encoding="ascii")
+            marker = Marker(HOME, server.token)
         except FileExistsError:
             raise StudioError("此目录已有工作室运行标记。请核对 VOICE_HOME 和 VOICE_PORT。") from None
         try:
-            with marker:
-                marker.write(server.token)
             # Model verification may take a while. Reserve the port without accepting probes.
             server.studio = Studio()
             server.server_activate()
@@ -207,5 +205,4 @@ def run():
         except KeyboardInterrupt:
             pass
         finally:
-            if TOKEN.is_file() and TOKEN.read_text(encoding="ascii") == server.token:
-                TOKEN.unlink()
+            marker.close()

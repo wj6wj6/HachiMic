@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from .marker import clear_orphan
 from .settings import (CATALOG, CONFIG, HOME, LOCAL_PRESET, ROOT, WINDOWS, StudioError,
                        config, private_dir, runtime_path, save_json, validate_home)
 
@@ -505,7 +506,7 @@ def install(chosen, source="huggingface"):
     validate_home(HOME)
     if not chosen["machine"]["supported"]:
         raise StudioError("请使用 Apple 芯片 Mac 或 Windows 11 x64。")
-    if (HOME / "control").exists():
+    if (HOME / "control").exists() and not clear_orphan(HOME):
         raise StudioError("工作室可能仍在运行。请先核对任务，异常退出时见 docs/deployment.md。")
     reject_custom_wheel_sources()
     if chosen["recommended_free_bytes"] > chosen["disk_free_bytes"]:

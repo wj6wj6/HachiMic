@@ -4,14 +4,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 import numpy as np
 
-from studio import cli, models, settings, torch_engine, windows_runtime
+from studio import cli, models, settings, torch_engine, windows_name, windows_runtime
 from studio.library import Profile
 from studio.settings import StudioError
 
@@ -114,6 +116,54 @@ class WindowsSetupChecks(TestCase):
             smoke.assert_not_called()
             cli.execute(cli.parser().parse_args(flags + ["--yes", "--with-asr"]))
             smoke.assert_called_once_with("cpu-06", True)
+
+
+class ProcessNameChecks(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory(prefix="HachiMic 名称 ")
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        self.runtime = self.home / "runtimes/cpu/Scripts/python.exe"
+        self.runtime.parent.mkdir(parents=True)
+
+    def configure(self, base):
+        base.mkdir(parents=True, exist_ok=True)
+        (self.runtime.parents[1] / "pyvenv.cfg").write_text(f"home = {base}\nuv = 0\n", encoding="utf-8")
+
+    def test_unusual_setups_keep_the_plain_runtime(self):
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(windows_name.launch(self.runtime, self.home), (self.runtime, {}))
+        with TemporaryDirectory() as outside:
+            self.configure(Path(outside))
+            (Path(outside) / "python.exe").write_bytes(b"other")
+            self.assertEqual(windows_name.launch(self.runtime, self.home), (self.runtime, {}))
+            self.assertEqual([p.name for p in Path(outside).iterdir()], ["python.exe"])
+
+    def test_failed_copy_falls_back_and_leaves_nothing(self):
+        base = self.home / "tools/python"
+        self.configure(base)
+        (base / "python.exe").write_bytes(b"python")
+        with patch.object(windows_name, "_rename", side_effect=OSError), self.assertLogs(level="WARNING"):
+            self.assertEqual(windows_name.launch(self.runtime, self.home), (self.runtime, {}))
+        self.assertEqual([p.name for p in base.iterdir()], ["python.exe"])
+
+    @skipUnless(sys.platform == "win32", "Windows only")
+    def test_copy_reports_its_own_name_and_original_is_unchanged(self):
+        base = self.home / "tools/python"
+        self.configure(base)
+        original = Path(sys._base_executable).read_bytes()
+        (base / "python.exe").write_bytes(original)
+        host, options = windows_name.launch(self.runtime, self.home)
+        self.assertEqual(host, base / "HachiMic.exe")
+        self.assertEqual(options["env"]["__PYVENV_LAUNCHER__"], str(self.runtime))
+        self.assertEqual((base / "python.exe").read_bytes(), original)
+        read = "$v=(Get-Item -LiteralPath $env:HOST_EXE).VersionInfo; $v.FileDescription+'|'+$v.ProductName"
+        shown = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", read],
+                               env=dict(os.environ, HOST_EXE=str(host)), capture_output=True, text=True, timeout=30)
+        self.assertEqual(shown.stdout.strip(), "HachiMic|HachiMic")
+        stamp = host.stat().st_mtime_ns
+        windows_name.launch(self.runtime, self.home)
+        self.assertEqual(host.stat().st_mtime_ns, stamp)
 
 
 class TorchAdapterChecks(TestCase):
